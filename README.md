@@ -1,4 +1,4 @@
-## My Project
+## Time Addressable Media Store Inference
 
 TODO: Fill this README out!
 
