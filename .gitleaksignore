@@ -1,0 +1,3 @@
+# Acknowledged: credentials were removed from scripts/invoke_with_fresh_url.py
+# The file now reads from environment variables. This fingerprint is from git history.
+d6e2605069e035a8cdf1a085d3f6ee446632d9d6:scripts/invoke_with_fresh_url.py:generic-api-key:11

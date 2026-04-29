@@ -1,0 +1,16 @@
+# Checkov configuration — suppress accepted infrastructure warnings
+# These are intentional design decisions for this project.
+skip-check:
+  # Lambda VPC — not needed, all access is via AWS APIs (DynamoDB, SQS, Bedrock, SageMaker)
+  - CKV_AWS_117
+  # Lambda DLQ — segment processor uses SQS FIFO with redrive policy as its DLQ mechanism
+  - CKV_AWS_116
+  # Lambda env encryption — env vars contain table names and endpoints, not secrets
+  # Secrets are stored in Secrets Manager
+  - CKV_AWS_173
+  # API Gateway access logging — enabled at runtime via deploy script, not in template
+  - CKV_AWS_95
+  # DynamoDB CMK — using AWS-managed encryption (SSEEnabled: true), not customer CMK
+  - CKV_AWS_119
+  # Secrets Manager CMK — using AWS-managed encryption
+  - CKV_AWS_149

@@ -1,0 +1,7 @@
+# Dependencies pre-installed in the HuggingFace DLC — listed for reference only.
+# The container already has: torch, transformers, accelerate, boto3.
+# Add any EXTRA packages here if needed by inference.py.
+# These get installed at container startup via pip if present in code.tar.gz.
+soundfile>=0.12.1
+librosa>=0.10.0
+ffmpeg-python>=0.2.0

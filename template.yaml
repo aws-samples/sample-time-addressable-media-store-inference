@@ -1,0 +1,758 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  tams-inference — single SAM stack.
+  All resources: tams-inference-<resource>-<UniqueId>
+  POST /webhook → SQS → segment-processor
+  POST /agent/* → channel-qa-agent
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Architectures: [x86_64]
+    ReservedConcurrentExecutions: 10
+    Environment:
+      Variables:
+        NOVA_MODEL_ID: !Ref NovaModelId
+
+Parameters:
+
+  UniqueId:
+    Type: String
+    Default: "dev"
+    MaxLength: 8
+    AllowedPattern: "[a-z0-9]+"
+    Description: Short suffix on every resource name to avoid collisions (e.g. dev, prod, mhw).
+
+  ApiKeyValue:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: >
+      Webhook API key. Leave blank to auto-generate.
+      If blank, a random 36-char key is generated and stored in Secrets Manager.
+
+  TamsEndpoint:
+    Type: String
+    Description: TAMS API endpoint URL (e.g. https://xxx.execute-api.us-east-1.amazonaws.com/Prod)
+
+  NovaModelId:
+    Type: String
+    Default: "us.amazon.nova-2-lite-v1:0"
+
+  LookbackHours:
+    Type: String
+    Default: "2"
+
+  AgentCoreMemoryId:
+    Type: String
+    Default: ""
+    Description: >
+      AgentCore Memory ID from the whisper/memory stack.
+      If blank, memory-writer Lambda is disabled.
+
+  AgentRuntimeArn:
+    Type: String
+    Default: ""
+    Description: >
+      AgentCore Runtime ARN for the TAMS inference agent.
+      If blank, agent-invoker Lambda is disabled.
+
+Conditions:
+  # True when caller provides an explicit API key; false = auto-generate
+  ApiKeyProvided: !Not [!Equals [!Ref ApiKeyValue, ""]]
+  MemoryEnabled: !Not [!Equals [!Ref AgentCoreMemoryId, ""]]
+  AgentEnabled: !Not [!Equals [!Ref AgentRuntimeArn, ""]]
+
+Resources:
+
+  # ── DynamoDB ──────────────────────────────────────────────────────────────
+
+  LiveChunkAnalysisTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W28
+            reason: "Explicit name required for tams-inference naming convention"
+    Properties:
+      TableName: !Sub tams-inference-chunk-analysis-${UniqueId}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: segment_key
+          AttributeType: S
+        - AttributeName: timestamp
+          AttributeType: S
+      KeySchema:
+        - AttributeName: segment_key
+          KeyType: HASH
+        - AttributeName: timestamp
+          KeyType: RANGE
+      StreamSpecification:
+        StreamViewType: NEW_IMAGE
+
+  LiveKeyMomentsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W28
+            reason: "Explicit name required for tams-inference naming convention"
+    Properties:
+      TableName: !Sub tams-inference-key-moments-${UniqueId}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: channel_id
+          AttributeType: S
+        - AttributeName: moment_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: channel_id
+          KeyType: HASH
+        - AttributeName: moment_id
+          KeyType: RANGE
+
+  # ── SQS ───────────────────────────────────────────────────────────────────
+
+  # ── DynamoDB: Chapters ────────────────────────────────────────────────────
+
+  LiveFlowsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W28
+            reason: "Explicit name required for tams-inference naming convention"
+    Properties:
+      TableName: !Sub tams-inference-flows-${UniqueId}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: flow_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: flow_id
+          KeyType: HASH
+
+  LiveChaptersTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W28
+            reason: "Explicit name required for tams-inference naming convention"
+    Properties:
+      TableName: !Sub tams-inference-chapters-${UniqueId}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: channel_id
+          AttributeType: S
+        - AttributeName: chapter_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: channel_id
+          KeyType: HASH
+        - AttributeName: chapter_id
+          KeyType: RANGE
+
+  # ── SQS ───────────────────────────────────────────────────────────────────
+
+  WebhookDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub tams-inference-webhook-dlq-${UniqueId}.fifo
+      FifoQueue: true
+      ContentBasedDeduplication: true
+      MessageRetentionPeriod: 1209600
+      VisibilityTimeout: 30
+      KmsMasterKeyId: alias/aws/sqs
+
+  WebhookQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub tams-inference-webhook-queue-${UniqueId}.fifo
+      FifoQueue: true
+      ContentBasedDeduplication: true
+      DeduplicationScope: queue
+      FifoThroughputLimit: perQueue
+      MessageRetentionPeriod: 86400
+      VisibilityTimeout: 300
+      KmsMasterKeyId: alias/aws/sqs
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt WebhookDLQ.Arn
+        maxReceiveCount: 3
+
+  # ── Secrets Manager ───────────────────────────────────────────────────────
+  # Auto-generates a UUID-style API key if ApiKeyValue is left blank.
+
+  WebhookApiKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W77
+            reason: "Using AWS-managed encryption; cross-account sharing not required"
+    Properties:
+      Name: !Sub tams-inference-webhook-api-key-${UniqueId}
+      Description: API key for TAMS webhook x-api-key auth
+      SecretString: !If
+        - ApiKeyProvided
+        - !Sub '{"apiKey":"${ApiKeyValue}"}'
+        - !Ref AWS::NoValue
+      GenerateSecretString: !If
+        - ApiKeyProvided
+        - !Ref AWS::NoValue
+        - ExcludePunctuation: true
+          PasswordLength: 36
+          GenerateStringKey: apiKey
+          SecretStringTemplate: '{}'
+
+  # ── Lambda Layers ─────────────────────────────────────────────────────────
+
+  FfmpegLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: !Sub tams-inference-ffmpeg-${UniqueId}
+      Description: "ffmpeg x86_64 static binary for I-frame extraction"
+      CompatibleRuntimes:
+        - python3.13
+        - python3.12
+      ContentUri: layers/ffmpeg/layer.zip
+
+  # ── IAM Role: API Gateway → SQS ──────────────────────────────────────────
+
+  ApiGwSqsRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W28
+            reason: "Explicit name required for tams-inference naming convention"
+    Properties:
+      RoleName: !Sub tams-inference-apigw-sqs-${UniqueId}
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: apigateway.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: SendToFifoSqs
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt WebhookQueue.Arn
+
+  # ── HTTP API ──────────────────────────────────────────────────────────────
+
+  TamsInferenceApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: prod
+      Description: !Sub "tams-inference-${UniqueId}: /webhook → SQS, /agent/* → channel-qa-agent"
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+          - x-api-key
+          - Authorization
+        MaxAge: 300
+      Auth:
+        DefaultAuthorizer: WebhookLambdaAuthorizer
+        Authorizers:
+          WebhookLambdaAuthorizer:
+            FunctionArn: !GetAtt AuthoriserFunction.Arn
+            Identity:
+              Headers:
+                - x-api-key
+            AuthorizerPayloadFormatVersion: "2.0"
+            EnableSimpleResponses: true
+
+  # ── Lambda: webhook-authoriser ────────────────────────────────────────────
+
+  AuthoriserFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W89
+            reason: "No VPC needed — accesses only Secrets Manager via AWS API"
+    Properties:
+      FunctionName: !Sub tams-inference-webhook-authoriser-${UniqueId}
+      Handler: index.handler
+      Timeout: 10
+      MemorySize: 128
+      ReservedConcurrentExecutions: 10
+      Environment:
+        Variables:
+          SECRET_ARN: !Ref WebhookApiKeySecret
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Ref WebhookApiKeySecret
+      InlineCode: |
+        import os, json, boto3
+        sm = boto3.client("secretsmanager")
+        SECRET_ARN = os.environ["SECRET_ARN"]
+
+        def get_expected_key():
+            resp = sm.get_secret_value(SecretId=SECRET_ARN)
+            return json.loads(resp["SecretString"])["apiKey"]
+
+        def handler(event, context):
+            print(f"Authoriser invoked. Event keys: {list(event.keys())}")
+            headers = event.get("headers", {})
+            token = headers.get("x-api-key") or headers.get("X-Api-Key", "")
+            print(f"x-api-key present: {bool(token)}, length: {len(token)}")
+            try:
+                expected = get_expected_key()
+                if token and token == expected:
+                    print("Auth SUCCESS")
+                    return {"isAuthorized": True}
+                print(f"Auth FAILED: token mismatch")
+            except Exception as e:
+                print(f"Authoriser error: {e}")
+            print(f"Auth failed. Headers: {list(headers.keys())}")
+            return {"isAuthorized": False}
+
+  # ── Lambda: segment-analysis-agent (GET /agent/moments, /agent/segments) ──
+
+  SegmentAnalysisAgentFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W89
+            reason: "No VPC needed — accesses only DynamoDB via AWS API"
+    Properties:
+      FunctionName: !Sub tams-inference-segment-analysis-agent-${UniqueId}
+      Handler: app.lambda_handler
+      Timeout: 60
+      MemorySize: 512
+      ReservedConcurrentExecutions: 10
+      CodeUri: lambdas/segment_analysis_agent/
+      Environment:
+        Variables:
+          DYNAMODB_TABLE: !Ref LiveChunkAnalysisTable
+          MOMENTS_TABLE: !Ref LiveKeyMomentsTable
+          CHAPTERS_TABLE: !Ref LiveChaptersTable
+          LOOKBACK_HOURS: !Ref LookbackHours
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref LiveChunkAnalysisTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref LiveKeyMomentsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref LiveChaptersTable
+      Events:
+        AgentMoments:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TamsInferenceApi
+            Path: /agent/moments
+            Method: GET
+        AgentSegments:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TamsInferenceApi
+            Path: /agent/segments
+            Method: GET
+        AgentChapters:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TamsInferenceApi
+            Path: /agent/chapters
+            Method: GET
+
+  # ── Lambda: channel-qa-agent (POST /agent/qa) ────────────────────────────
+
+  ChannelQAAgentFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W89
+            reason: "No VPC needed — accesses DynamoDB and Bedrock via AWS API"
+          - id: W11
+            reason: "Bedrock InvokeModel requires * resource"
+    Properties:
+      FunctionName: !Sub tams-inference-channel-qa-agent-${UniqueId}
+      Handler: app.lambda_handler
+      Timeout: 60
+      MemorySize: 512
+      ReservedConcurrentExecutions: 10
+      CodeUri: lambdas/channel_qa_agent/
+      Environment:
+        Variables:
+          DYNAMODB_TABLE: !Ref LiveChunkAnalysisTable
+          LOOKBACK_HOURS: !Ref LookbackHours
+          TAMS_ENDPOINT: !Ref TamsEndpoint
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref LiveChunkAnalysisTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref LiveKeyMomentsTable
+        - Statement:
+            - Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource: "*"
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:live_chunk_whisper
+      Events:
+        AgentQA:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TamsInferenceApi
+            Path: /agent/qa
+            Method: POST
+
+  # ── Lambda: segment-processor ─────────────────────────────────────────────
+
+  SegmentProcessorFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W89
+            reason: "No VPC needed — accesses DynamoDB, SageMaker, Bedrock via AWS API"
+          - id: W11
+            reason: "Bedrock InvokeModel requires * resource"
+    Properties:
+      FunctionName: !Sub tams-inference-segment-processor-${UniqueId}
+      Handler: app.lambda_handler
+      Timeout: 300
+      MemorySize: 4096
+      ReservedConcurrentExecutions: 10
+      CodeUri: lambdas/tams_segment_processor/
+      Layers:
+        - !Ref FfmpegLayer
+      Environment:
+        Variables:
+          DYNAMODB_TABLE: !Ref LiveChunkAnalysisTable
+          MAX_IFRAMES: "5"
+          TRANSCRIBE_MODE: whisper
+          WHISPER_ENDPOINT: !Sub tams-inference-whisper-tiny-${UniqueId}
+          FLOWS_TABLE: !Ref LiveFlowsTable
+      Policies:
+        - SQSPollerPolicy:
+            QueueName: !GetAtt WebhookQueue.QueueName
+        - DynamoDBWritePolicy:
+            TableName: !Ref LiveChunkAnalysisTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref LiveFlowsTable
+        - Statement:
+            - Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource: "*"
+            - Effect: Allow
+              Action: sagemaker:InvokeEndpoint
+              Resource: !Sub arn:aws:sagemaker:${AWS::Region}:${AWS::AccountId}:endpoint/tams-inference-whisper-*
+      Events:
+        SQSTrigger:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt WebhookQueue.Arn
+            BatchSize: 1
+            Enabled: true
+
+  # ── Lambda: key-moments-agent ─────────────────────────────────────────────
+
+  KeyMomentsAgentFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W89
+            reason: "No VPC needed — accesses DynamoDB and Bedrock via AWS API"
+          - id: W11
+            reason: "Bedrock InvokeModel requires * resource"
+    Properties:
+      FunctionName: !Sub tams-inference-key-moments-agent-${UniqueId}
+      Handler: app.lambda_handler
+      Timeout: 120
+      MemorySize: 256
+      ReservedConcurrentExecutions: 10
+      CodeUri: lambdas/key_moments_agent/
+      Environment:
+        Variables:
+          ANALYSIS_TABLE: !Ref LiveChunkAnalysisTable
+          MOMENTS_TABLE: !Ref LiveKeyMomentsTable
+          LOOKBACK_SEC: "7200"
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref LiveChunkAnalysisTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref LiveKeyMomentsTable
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetRecords, dynamodb:GetShardIterator, dynamodb:DescribeStream, dynamodb:ListStreams]
+              Resource: !GetAtt LiveChunkAnalysisTable.StreamArn
+            - Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource: "*"
+      Events:
+        DynamoDBStream:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt LiveChunkAnalysisTable.StreamArn
+            StartingPosition: LATEST
+            BatchSize: 5
+            MaximumBatchingWindowInSeconds: 30
+            Enabled: true
+
+  # ── Lambda: chapter-agent (DynamoDB Stream → chapter detection) ─────────
+
+  ChapterAgentFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W89
+            reason: "No VPC needed — accesses DynamoDB and Bedrock via AWS API"
+          - id: W11
+            reason: "Bedrock InvokeModel requires * resource"
+    Properties:
+      FunctionName: !Sub tams-inference-chapter-agent-${UniqueId}
+      Handler: app.lambda_handler
+      Timeout: 120
+      MemorySize: 512
+      ReservedConcurrentExecutions: 10
+      CodeUri: lambdas/chapter_agent/
+      Environment:
+        Variables:
+          ANALYSIS_TABLE: !Ref LiveChunkAnalysisTable
+          CHAPTERS_TABLE: !Ref LiveChaptersTable
+          LOOKBACK_SEC: "7200"
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref LiveChunkAnalysisTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref LiveChaptersTable
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetRecords, dynamodb:GetShardIterator, dynamodb:DescribeStream, dynamodb:ListStreams]
+              Resource: !GetAtt LiveChunkAnalysisTable.StreamArn
+            - Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource: "*"
+      Events:
+        DynamoDBStream:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt LiveChunkAnalysisTable.StreamArn
+            StartingPosition: LATEST
+            BatchSize: 5
+            MaximumBatchingWindowInSeconds: 30
+            Enabled: true
+
+  # ── Lambda: agent-invoker (POST /agent/ask → AgentCore Runtime) ─────────
+
+  AgentInvokerFunction:
+    Type: AWS::Serverless::Function
+    Condition: AgentEnabled
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W89
+            reason: "No VPC needed — accesses AgentCore Runtime via AWS API"
+          - id: W11
+            reason: "AgentCore InvokeAgentRuntime requires * or full ARN"
+    Properties:
+      FunctionName: !Sub tams-inference-agent-invoker-${UniqueId}
+      Handler: app.lambda_handler
+      Timeout: 120
+      MemorySize: 256
+      ReservedConcurrentExecutions: 10
+      CodeUri: lambdas/agent_invoker/
+      Environment:
+        Variables:
+          AGENT_RUNTIME_ARN: !Ref AgentRuntimeArn
+          MEMORY_ID: !Ref AgentCoreMemoryId
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: bedrock-agentcore:InvokeAgentRuntime
+              Resource:
+                - !Ref AgentRuntimeArn
+                - !Sub "${AgentRuntimeArn}/*"
+      Events:
+        AgentAsk:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TamsInferenceApi
+            Path: /agent/ask
+            Method: POST
+
+  # ── Lambda: memory-writer (DynamoDB Stream → AgentCore Memory) ──────────
+
+  MemoryWriterFunction:
+    Type: AWS::Serverless::Function
+    Condition: MemoryEnabled
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W89
+            reason: "No VPC needed — accesses only AgentCore Memory via AWS API"
+    Properties:
+      FunctionName: !Sub tams-inference-memory-writer-${UniqueId}
+      Handler: app.lambda_handler
+      Timeout: 60
+      MemorySize: 256
+      ReservedConcurrentExecutions: 10
+      CodeUri: lambdas/memory_writer/
+      Environment:
+        Variables:
+          MEMORY_ID: !Ref AgentCoreMemoryId
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetRecords, dynamodb:GetShardIterator, dynamodb:DescribeStream, dynamodb:ListStreams]
+              Resource: !GetAtt LiveChunkAnalysisTable.StreamArn
+            - Effect: Allow
+              Action:
+                - bedrock-agentcore:CreateEvent
+                - bedrock-agentcore:ListEvents
+                - bedrock-agentcore:RetrieveMemoryRecords
+              Resource: !Sub arn:aws:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:memory/${AgentCoreMemoryId}
+      Events:
+        DynamoDBStream:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt LiveChunkAnalysisTable.StreamArn
+            StartingPosition: LATEST
+            BatchSize: 5
+            MaximumBatchingWindowInSeconds: 10
+            Enabled: true
+
+  # ── /webhook → SQS (raw CFN — SAM HttpApi doesn't support SQS-SendMessage) ─
+  # The DefaultAuthorizer (WebhookLambdaAuthorizer) applies to all routes
+  # including this one, so no separate authorizer needed.
+
+  WebhookSqsIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref TamsInferenceApi
+      IntegrationType: AWS_PROXY
+      IntegrationSubtype: SQS-SendMessage
+      ConnectionType: INTERNET
+      CredentialsArn: !GetAtt ApiGwSqsRole.Arn
+      PayloadFormatVersion: "1.0"
+      TimeoutInMillis: 30000
+      RequestParameters:
+        MessageGroupId: $request.body.event.flow_id
+        QueueUrl: !Ref WebhookQueue
+        MessageBody: $request.body
+
+  # Authorizer for the webhook route (raw CFN — SAM DefaultAuthorizer doesn't apply to raw routes)
+  WebhookRouteAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref TamsInferenceApi
+      Name: !Sub tams-inference-webhook-auth-${UniqueId}
+      AuthorizerType: REQUEST
+      AuthorizerUri: !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${AuthoriserFunction.Arn}/invocations
+      AuthorizerPayloadFormatVersion: "2.0"
+      AuthorizerResultTtlInSeconds: 0
+      EnableSimpleResponses: true
+      IdentitySource:
+        - $request.header.x-api-key
+
+  WebhookAuthInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt AuthoriserFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${TamsInferenceApi}/*
+
+  RouteWebhookPost:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref TamsInferenceApi
+      RouteKey: POST /webhook
+      AuthorizationType: CUSTOM
+      AuthorizerId: !Ref WebhookRouteAuthorizer
+      Target: !Sub integrations/${WebhookSqsIntegration}
+
+Outputs:
+  ApiEndpoint:
+    Value: !Sub https://${TamsInferenceApi}.execute-api.${AWS::Region}.amazonaws.com/prod
+    Export:
+      Name: !Sub tams-inference-api-endpoint-${UniqueId}
+
+  WebhookUrl:
+    Value: !Sub https://${TamsInferenceApi}.execute-api.${AWS::Region}.amazonaws.com/prod/webhook
+
+  AgentQAUrl:
+    Value: !Sub https://${TamsInferenceApi}.execute-api.${AWS::Region}.amazonaws.com/prod/agent/qa
+
+  AgentMomentsUrl:
+    Value: !Sub https://${TamsInferenceApi}.execute-api.${AWS::Region}.amazonaws.com/prod/agent/moments
+
+  AgentSegmentsUrl:
+    Value: !Sub https://${TamsInferenceApi}.execute-api.${AWS::Region}.amazonaws.com/prod/agent/segments
+
+  AgentChaptersUrl:
+    Value: !Sub https://${TamsInferenceApi}.execute-api.${AWS::Region}.amazonaws.com/prod/agent/chapters
+
+  WebhookQueueUrl:
+    Value: !Ref WebhookQueue
+
+  WebhookApiKeySecretArn:
+    Description: Secrets Manager ARN storing the webhook API key
+    Value: !Ref WebhookApiKeySecret
+    Export:
+      Name: !Sub tams-inference-webhook-secret-arn-${UniqueId}
+
+  ChunkAnalysisTableName:
+    Value: !Ref LiveChunkAnalysisTable
+    Export:
+      Name: !Sub tams-inference-chunk-analysis-table-${UniqueId}
+
+  ChaptersTableName:
+    Value: !Ref LiveChaptersTable
+
+  FlowsTableName:
+    Value: !Ref LiveFlowsTable
+
+  ChunkAnalysisStreamArn:
+    Value: !GetAtt LiveChunkAnalysisTable.StreamArn
+    Export:
+      Name: !Sub tams-inference-chunk-analysis-stream-${UniqueId}
+
+  AgentAskUrl:
+    Condition: AgentEnabled
+    Value: !Sub https://${TamsInferenceApi}.execute-api.${AWS::Region}.amazonaws.com/prod/agent/ask

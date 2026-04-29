@@ -1,0 +1,53 @@
+# SAM build artifacts
+.aws-sam/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.eggs/
+dist/
+build/
+*.egg
+docs
+docs/*
+
+# Generated archives
+sagemaker/code.tar.gz
+*.tar.gz
+!layers/**/*.zip
+
+# Layer zips (large binaries — stored in S3, not git)
+# Exception: layers/ffmpeg/layer.zip is required (pre-built, not generated)
+layers/whisper-tiny-runtime/
+layers/whisper-tiny-deps/
+
+# SAM config (may contain account-specific values)
+samconfig.toml
+
+# Deprecated files
+deprecated/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Temp files
+/tmp/
+*.tmp
+
+# Test artifacts
+scripts/test_invoke.py
+/tmp/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example

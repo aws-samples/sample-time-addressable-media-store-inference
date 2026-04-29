@@ -1,0 +1,338 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Whisper multi-model SageMaker endpoints + AgentCore Memory.
+  Deploys one real-time endpoint per model size:
+    whisper-tiny    → ml.g4dn.xlarge  (~39M params)
+    whisper-base    → ml.g4dn.xlarge  (~74M params)
+    whisper-small   → ml.g4dn.xlarge  (~244M params)
+    whisper-medium  → ml.g4dn.xlarge  (~769M params)
+    whisper-large-v3→ ml.g5.xlarge    (~1.5B params, needs more VRAM)
+  All use the HuggingFace PyTorch DLC with custom inference.py.
+  Also deploys AgentCore Memory for TAMS inference agent memory.
+
+Parameters:
+
+  CodeBucket:
+    Type: String
+    Description: S3 bucket for SageMaker inference code. Created automatically by package_and_deploy.sh.
+
+  UniqueId:
+    Type: String
+    Default: "dev"
+    MaxLength: 8
+    AllowedPattern: "[a-z0-9]+"
+    Description: Short suffix appended to every resource name to avoid collisions.
+
+  SmallInstanceType:
+    Type: String
+    Default: ml.g4dn.xlarge
+
+  LargeInstanceType:
+    Type: String
+    Default: ml.g5.xlarge
+
+  # ── Endpoint toggles — set to "true" to deploy, "false" to skip ──────────
+  DeployTiny:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+
+  DeployBase:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+
+  DeploySmall:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+
+  DeployMedium:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+
+  DeployLargeV3:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Requires ml.g5.xlarge — costs more.
+
+Conditions:
+  ShouldDeployTiny:    !Equals [!Ref DeployTiny,    "true"]
+  ShouldDeployBase:    !Equals [!Ref DeployBase,    "true"]
+  ShouldDeploySmall:   !Equals [!Ref DeploySmall,   "true"]
+  ShouldDeployMedium:  !Equals [!Ref DeployMedium,  "true"]
+  ShouldDeployLargeV3: !Equals [!Ref DeployLargeV3, "true"]
+
+# Shared container image
+Mappings:
+  Config:
+    Common:
+      CodeKey: whisper-medium/code.tar.gz
+      ImageTag: "2.6.0-transformers4.51.3-gpu-py312-cu124-ubuntu22.04-v2.3"
+      ImageAccount: "763104351884"
+
+Resources:
+
+  # ── Shared IAM Role ───────────────────────────────────────────────────────
+  SageMakerExecutionRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W28
+            reason: "Explicit name required for tams-inference naming convention"
+    Properties:
+      RoleName: !Sub tams-inference-whisper-sm-role-${UniqueId}
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: sagemaker.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSageMakerFullAccess
+      Policies:
+        - PolicyName: S3CodeAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:ListBucket]
+                Resource:
+                  - !Sub arn:aws:s3:::${CodeBucket}
+                  - !Sub arn:aws:s3:::${CodeBucket}/*
+
+  # ── whisper-tiny ─────────────────────────────────────────────────────────
+  WhisperTinyModel:
+    Type: AWS::SageMaker::Model
+    Condition: ShouldDeployTiny
+    Properties:
+      ModelName: !Sub tams-inference-whisper-tiny-${UniqueId}-mdl
+      ExecutionRoleArn: !GetAtt SageMakerExecutionRole.Arn
+      PrimaryContainer:
+        Image: !Sub "763104351884.dkr.ecr.${AWS::Region}.amazonaws.com/huggingface-pytorch-inference:2.6.0-transformers4.51.3-gpu-py312-cu124-ubuntu22.04-v2.3"
+        ModelDataUrl: !Sub s3://${CodeBucket}/whisper-medium/code.tar.gz
+        Environment:
+          HF_MODEL_ID: openai/whisper-tiny
+          HF_TASK: automatic-speech-recognition
+          SAGEMAKER_PROGRAM: inference.py
+          TRANSFORMERS_CACHE: /tmp/hf_cache
+          HF_HOME: /tmp/hf_home
+
+  WhisperTinyEndpointConfig:
+    Type: AWS::SageMaker::EndpointConfig
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W1200
+            reason: "Using AWS-managed encryption for SageMaker endpoint"
+    Condition: ShouldDeployTiny
+    DependsOn: WhisperTinyModel
+    Properties:
+      EndpointConfigName: !Sub tams-inference-whisper-tiny-${UniqueId}-cfg
+      ProductionVariants:
+        - VariantName: AllTraffic
+          ModelName: !Sub tams-inference-whisper-tiny-${UniqueId}-mdl
+          InitialInstanceCount: 1
+          InstanceType: !Ref SmallInstanceType
+          InitialVariantWeight: 1.0
+
+  WhisperTinyEndpoint:
+    Type: AWS::SageMaker::Endpoint
+    Condition: ShouldDeployTiny
+    DependsOn: WhisperTinyEndpointConfig
+    Properties:
+      EndpointName: !Sub tams-inference-whisper-tiny-${UniqueId}
+      EndpointConfigName: !Sub tams-inference-whisper-tiny-${UniqueId}-cfg
+
+  # ── whisper-base ─────────────────────────────────────────────────────────
+  WhisperBaseModel:
+    Type: AWS::SageMaker::Model
+    Condition: ShouldDeployBase
+    Properties:
+      ModelName: !Sub tams-inference-whisper-base-${UniqueId}-mdl
+      ExecutionRoleArn: !GetAtt SageMakerExecutionRole.Arn
+      PrimaryContainer:
+        Image: !Sub "763104351884.dkr.ecr.${AWS::Region}.amazonaws.com/huggingface-pytorch-inference:2.6.0-transformers4.51.3-gpu-py312-cu124-ubuntu22.04-v2.3"
+        ModelDataUrl: !Sub s3://${CodeBucket}/whisper-medium/code.tar.gz
+        Environment:
+          HF_MODEL_ID: openai/whisper-base
+          HF_TASK: automatic-speech-recognition
+          SAGEMAKER_PROGRAM: inference.py
+          TRANSFORMERS_CACHE: /tmp/hf_cache
+          HF_HOME: /tmp/hf_home
+
+  WhisperBaseEndpointConfig:
+    Type: AWS::SageMaker::EndpointConfig
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W1200
+            reason: "Using AWS-managed encryption for SageMaker endpoint"
+    Condition: ShouldDeployBase
+    DependsOn: WhisperBaseModel
+    Properties:
+      EndpointConfigName: !Sub tams-inference-whisper-base-${UniqueId}-cfg
+      ProductionVariants:
+        - VariantName: AllTraffic
+          ModelName: !Sub tams-inference-whisper-base-${UniqueId}-mdl
+          InitialInstanceCount: 1
+          InstanceType: !Ref SmallInstanceType
+          InitialVariantWeight: 1.0
+
+  WhisperBaseEndpoint:
+    Type: AWS::SageMaker::Endpoint
+    Condition: ShouldDeployBase
+    DependsOn: WhisperBaseEndpointConfig
+    Properties:
+      EndpointName: !Sub tams-inference-whisper-base-${UniqueId}
+      EndpointConfigName: !Sub tams-inference-whisper-base-${UniqueId}-cfg
+
+  # ── whisper-small ─────────────────────────────────────────────────────────
+  WhisperSmallModel:
+    Type: AWS::SageMaker::Model
+    Condition: ShouldDeploySmall
+    Properties:
+      ModelName: !Sub tams-inference-whisper-small-${UniqueId}-mdl
+      ExecutionRoleArn: !GetAtt SageMakerExecutionRole.Arn
+      PrimaryContainer:
+        Image: !Sub "763104351884.dkr.ecr.${AWS::Region}.amazonaws.com/huggingface-pytorch-inference:2.6.0-transformers4.51.3-gpu-py312-cu124-ubuntu22.04-v2.3"
+        ModelDataUrl: !Sub s3://${CodeBucket}/whisper-medium/code.tar.gz
+        Environment:
+          HF_MODEL_ID: openai/whisper-small
+          HF_TASK: automatic-speech-recognition
+          SAGEMAKER_PROGRAM: inference.py
+          TRANSFORMERS_CACHE: /tmp/hf_cache
+          HF_HOME: /tmp/hf_home
+
+  WhisperSmallEndpointConfig:
+    Type: AWS::SageMaker::EndpointConfig
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W1200
+            reason: "Using AWS-managed encryption for SageMaker endpoint"
+    Condition: ShouldDeploySmall
+    DependsOn: WhisperSmallModel
+    Properties:
+      EndpointConfigName: !Sub tams-inference-whisper-small-${UniqueId}-cfg
+      ProductionVariants:
+        - VariantName: AllTraffic
+          ModelName: !Sub tams-inference-whisper-small-${UniqueId}-mdl
+          InitialInstanceCount: 1
+          InstanceType: !Ref SmallInstanceType
+          InitialVariantWeight: 1.0
+
+  WhisperSmallEndpoint:
+    Type: AWS::SageMaker::Endpoint
+    Condition: ShouldDeploySmall
+    DependsOn: WhisperSmallEndpointConfig
+    Properties:
+      EndpointName: !Sub tams-inference-whisper-small-${UniqueId}
+      EndpointConfigName: !Sub tams-inference-whisper-small-${UniqueId}-cfg
+
+  # ── whisper-medium ────────────────────────────────────────────────────────
+  WhisperMediumModel:
+    Type: AWS::SageMaker::Model
+    Condition: ShouldDeployMedium
+    Properties:
+      ModelName: !Sub tams-inference-whisper-medium-${UniqueId}-mdl
+      ExecutionRoleArn: !GetAtt SageMakerExecutionRole.Arn
+      PrimaryContainer:
+        Image: !Sub "763104351884.dkr.ecr.${AWS::Region}.amazonaws.com/huggingface-pytorch-inference:2.6.0-transformers4.51.3-gpu-py312-cu124-ubuntu22.04-v2.3"
+        ModelDataUrl: !Sub s3://${CodeBucket}/whisper-medium/code.tar.gz
+        Environment:
+          HF_MODEL_ID: openai/whisper-medium
+          HF_TASK: automatic-speech-recognition
+          SAGEMAKER_PROGRAM: inference.py
+          TRANSFORMERS_CACHE: /tmp/hf_cache
+          HF_HOME: /tmp/hf_home
+
+  WhisperMediumEndpointConfig:
+    Type: AWS::SageMaker::EndpointConfig
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W1200
+            reason: "Using AWS-managed encryption for SageMaker endpoint"
+    Condition: ShouldDeployMedium
+    DependsOn: WhisperMediumModel
+    Properties:
+      EndpointConfigName: !Sub tams-inference-whisper-medium-${UniqueId}-cfg
+      ProductionVariants:
+        - VariantName: AllTraffic
+          ModelName: !Sub tams-inference-whisper-medium-${UniqueId}-mdl
+          InitialInstanceCount: 1
+          InstanceType: !Ref SmallInstanceType
+          InitialVariantWeight: 1.0
+
+  WhisperMediumEndpoint:
+    Type: AWS::SageMaker::Endpoint
+    Condition: ShouldDeployMedium
+    DependsOn: WhisperMediumEndpointConfig
+    Properties:
+      EndpointName: !Sub tams-inference-whisper-medium-${UniqueId}
+      EndpointConfigName: !Sub tams-inference-whisper-medium-${UniqueId}-cfg
+
+  # ── whisper-large-v3 (optional) ───────────────────────────────────────────
+  WhisperLargeV3Model:
+    Type: AWS::SageMaker::Model
+    Condition: ShouldDeployLargeV3
+    Properties:
+      ModelName: !Sub tams-inference-whisper-large-v3-${UniqueId}-mdl
+      ExecutionRoleArn: !GetAtt SageMakerExecutionRole.Arn
+      PrimaryContainer:
+        Image: !Sub "763104351884.dkr.ecr.${AWS::Region}.amazonaws.com/huggingface-pytorch-inference:2.6.0-transformers4.51.3-gpu-py312-cu124-ubuntu22.04-v2.3"
+        ModelDataUrl: !Sub s3://${CodeBucket}/whisper-medium/code.tar.gz
+        Environment:
+          HF_MODEL_ID: openai/whisper-large-v3
+          HF_TASK: automatic-speech-recognition
+          SAGEMAKER_PROGRAM: inference.py
+          TRANSFORMERS_CACHE: /tmp/hf_cache
+          HF_HOME: /tmp/hf_home
+
+  WhisperLargeV3EndpointConfig:
+    Type: AWS::SageMaker::EndpointConfig
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W1200
+            reason: "Using AWS-managed encryption for SageMaker endpoint"
+    Condition: ShouldDeployLargeV3
+    DependsOn: WhisperLargeV3Model
+    Properties:
+      EndpointConfigName: !Sub tams-inference-whisper-large-v3-${UniqueId}-cfg
+      ProductionVariants:
+        - VariantName: AllTraffic
+          ModelName: !Sub tams-inference-whisper-large-v3-${UniqueId}-mdl
+          InitialInstanceCount: 1
+          InstanceType: !Ref LargeInstanceType
+          InitialVariantWeight: 1.0
+
+  WhisperLargeV3Endpoint:
+    Type: AWS::SageMaker::Endpoint
+    Condition: ShouldDeployLargeV3
+    DependsOn: WhisperLargeV3EndpointConfig
+    Properties:
+      EndpointName: !Sub tams-inference-whisper-large-v3-${UniqueId}
+      EndpointConfigName: !Sub tams-inference-whisper-large-v3-${UniqueId}-cfg
+
+Outputs:
+  TinyEndpoint:
+    Condition: ShouldDeployTiny
+    Value: !Sub tams-inference-whisper-tiny-${UniqueId}
+  BaseEndpoint:
+    Condition: ShouldDeployBase
+    Value: !Sub tams-inference-whisper-base-${UniqueId}
+  SmallEndpoint:
+    Condition: ShouldDeploySmall
+    Value: !Sub tams-inference-whisper-small-${UniqueId}
+  MediumEndpoint:
+    Condition: ShouldDeployMedium
+    Value: !Sub tams-inference-whisper-medium-${UniqueId}
+  LargeV3Endpoint:
+    Condition: ShouldDeployLargeV3
+    Value: !Sub tams-inference-whisper-large-v3-${UniqueId}
