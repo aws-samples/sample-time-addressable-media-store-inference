@@ -16,7 +16,7 @@ When a live broadcast stream is ingested into TAMS, each new segment triggers a 
 
 ### Reference Architecture
 
-![Live video intelligence with TAMS and agentic AI](misc/tams-reference-architecture.png)
+![TAMS Inference Pipeline](misc/tams-infer-arc.png)
 
 The end-to-end flow:
 
@@ -27,9 +27,6 @@ The end-to-end flow:
 5. Models hosted in **Amazon Bedrock** and **Amazon SageMaker** perform visual, audio, and fused multi-modal analysis on each segment.
 6. Continuous multi-modal understanding of segments is pushed to **Amazon Bedrock AgentCore Memory**. Agents built using the **Strands Agents** framework, deployed on **Amazon Bedrock AgentCore Runtime**, leverage this memory to generate recaps, key moments, summarization, and interactive Q&A experiences throughout the live event.
 
-### Inference Pipeline Detail
-
-![TAMS Inference Pipeline](misc/tams-infer-arc.png)
 
 ### Components
 
@@ -44,23 +41,6 @@ The end-to-end flow:
 | **SageMaker Whisper Endpoint** | Real-time whisper-tiny (or medium/large) endpoint for speech-to-text |
 | **DynamoDB Tables** | `chunk-analysis` (segment results + stream), `key-moments` (detected moments) |
 
-### Data Flow
-
-```
-TAMS webhook event
-  → API Gateway (x-api-key auth)
-    → SQS FIFO Queue (ordered by flow_id)
-      → Segment Processor Lambda
-        ├── Download segment (presigned URL)
-        ├── Extract I-frames (ffmpeg layer)
-        ├── Transcribe audio (SageMaker Whisper) ─┐
-        └── Analyse with Nova (Bedrock)       ←───┘
-          → DynamoDB (chunk-analysis)
-            → DynamoDB Stream
-              → Key Moments Agent (Nova)
-                → DynamoDB (key-moments)
-```
-
 ## Prerequisites
 
 - AWS CLI configured with appropriate credentials
@@ -70,23 +50,6 @@ TAMS webhook event
 - Amazon Bedrock access enabled for `us.amazon.nova-2-lite-v1:0` in your region
 
 ## Installation
-
-### 1. Configure
-
-```bash
-cp .env.example .env
-# Edit .env with your values
-```
-
-`.env` settings:
-
-| Variable | Description |
-|---|---|
-| `UNIQUE_ID` | Short suffix for all resource names (e.g. `dev`, `prod`) |
-| `TAMS_API_ENDPOINT` | Your TAMS API URL |
-| `COGNITO_CLIENT_ID` | Cognito User Pool Client ID for TAMS auth |
-| `TAMS_USERNAME` | Cognito username for webhook registration |
-| `TAMS_PASSWORD` | Cognito password for webhook registration |
 
 ### 2. Deploy
 
@@ -190,8 +153,6 @@ Typical segment processing times (10.8s audio segment, 4096MB Lambda):
 ## Cost Estimate
 
 Example cost breakdown for processing 1 hour of 720p video content (~10s segments):
-
-![1 Hour Cost Breakdown — 720p Video Content](misc/TAMS-COST.png)
 
 | Component | Metrics | Cost/hour (Nova Lite) | Cost/hour (Claude Sonnet 4.6) |
 |---|---|---|---|
