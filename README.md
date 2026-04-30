@@ -14,7 +14,22 @@ When a live broadcast stream is ingested into TAMS, each new segment triggers a 
 
 ## Architecture
 
-![TAMS Inference Architecture](misc/tams-infer-arc.png)
+### Reference Architecture
+
+![Live video intelligence with TAMS and agentic AI](misc/tams-reference-architecture.png)
+
+The end-to-end flow:
+
+1. **AWS Elemental MediaLive** ingests live video feeds and creates media segments for downstream processing.
+2. An **AWS Step Functions** state machine orchestrates media segment ingestion into Time Addressable Media Store (TAMS), using **Amazon SQS** to buffer processing tasks and **AWS Lambda** to execute them.
+3. **TAMS** is an open-source API specification designed around storing small chunks of media in object storage and presenting it via an API that enables content-centric workflows. This enables live video and audio feeds to be ingested using **Amazon S3** storage and made available to other systems for media processing while the ingest is still underway.
+4. A serverless, event-driven workflow built on **Amazon API Gateway**, **SQS**, and **Lambda** triggers after each new media segment is written to the TAMS store.
+5. Models hosted in **Amazon Bedrock** and **Amazon SageMaker** perform visual, audio, and fused multi-modal analysis on each segment.
+6. Continuous multi-modal understanding of segments is pushed to **Amazon Bedrock AgentCore Memory**. Agents built using the **Strands Agents** framework, deployed on **Amazon Bedrock AgentCore Runtime**, leverage this memory to generate recaps, key moments, summarization, and interactive Q&A experiences throughout the live event.
+
+### Inference Pipeline Detail
+
+![TAMS Inference Pipeline](misc/tams-infer-arc.png)
 
 ### Components
 
@@ -171,6 +186,22 @@ Typical segment processing times (10.8s audio segment, 4096MB Lambda):
 | I-frame extraction (ffmpeg) | ~0.5s |
 | Nova multimodal analysis (Bedrock) | ~5-8s |
 | **Total** | **~6-8s** |
+
+## Cost Estimate
+
+Example cost breakdown for processing 1 hour of 720p video content (~10s segments):
+
+![1 Hour Cost Breakdown — 720p Video Content](misc/TAMS-COST.png)
+
+| Component | Metrics | Cost/hour (Nova Lite) | Cost/hour (Claude Sonnet 4.6) |
+|---|---|---|---|
+| Bedrock Nova (segment analysis — each segment ~10s) | In tokens 456,674 / Out tokens 222,044 | $1.0759 | $4.70 |
+| Bedrock Nova (key moments) | Input tokens 285,188 / Output tokens 31,368 | $0.3285 | $1.33 |
+| Bedrock Nova (chapters) | Input tokens 14,599 / Output tokens 4,147 | $0.0249 | $0.11 |
+| SageMaker Whisper (ml.g4dn.xlarge) | Per hour | $0.7360 | $0.7360 |
+| Lambda Compute | | $0.6263 | $0.6263 |
+| Other (DDB/SQS/GW) | | $0.0200 | $0.0200 |
+| **Total** | | **$2.81** | **$7.52** |
 
 ## API Reference
 
