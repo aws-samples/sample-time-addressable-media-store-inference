@@ -51,7 +51,7 @@ The end-to-end flow:
 
 ## Installation
 
-### 2. Deploy
+### 1. Deploy
 
 ```bash
 bash deploy.sh
@@ -62,7 +62,7 @@ This single command:
 2. Builds and deploys the SAM stack (Lambdas, API Gateway, DynamoDB, SQS)
 3. Registers the webhook with TAMS
 
-### 3. Verify
+### 2. Verify
 
 The deploy script outputs all endpoints and the API key:
 
@@ -84,39 +84,6 @@ bash undeploy.sh
 
 Removes both the main stack and the SageMaker whisper endpoint stack. Verifies all resources are cleaned up.
 
-## Project Structure
-
-```
-.
-├── template.yaml                      # Main SAM template (all infrastructure)
-├── sagemaker-whisper-models.yaml      # SageMaker whisper endpoints (tiny/base/small/medium/large-v3)
-├── deploy.sh                          # One-command deploy (reads .env)
-├── undeploy.sh                        # One-command teardown
-├── .env.example                       # Configuration template
-│
-├── lambdas/
-│   ├── tams_segment_processor/        # Webhook → SQS → segment analysis pipeline
-│   ├── key_moments_agent/             # DynamoDB Stream → key moment detection
-│   ├── segment_analysis_agent/        # GET /agent/moments, /agent/segments
-│   ├── channel_qa_agent/              # POST /agent/qa (Nova-powered Q&A)
-│   └── webhook_authoriser/            # x-api-key Lambda authoriser
-│
-├── sagemaker/
-│   ├── inference.py                   # Custom SageMaker whisper handler
-│   ├── whisper_client.py              # Python client + CLI for whisper endpoint
-│   ├── package_and_deploy.sh          # Whisper endpoint deploy script
-│   └── requirements.txt               # SageMaker container dependencies
-│
-├── layers/
-│   └── ffmpeg/layer.zip               # ffmpeg x86_64 static binary (Lambda layer)
-│
-├── scripts/
-│   ├── register_tams_webhook.py       # Register/list/delete TAMS webhooks
-│   └── invoke_with_fresh_url.py       # Test segment processor with live data
-│
-└── misc/
-    └── tams-infer-arc.png             # Architecture diagram
-```
 
 ## Whisper Models
 
