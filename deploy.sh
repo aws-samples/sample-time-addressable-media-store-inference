@@ -39,12 +39,12 @@ echo ""
 
 # ── Step 1: Deploy SageMaker whisper endpoints ───────────────────────────
 echo "==> [1/4] Deploying SageMaker whisper endpoints..."
-bash server/sagemaker/package_and_deploy.sh
+(cd server && bash sagemaker/package_and_deploy.sh)
 echo ""
 
 # ── Step 2: Deploy AgentCore Memory ──────────────────────────────────────
 echo "==> [2/4] Deploying AgentCore Memory..."
-MEMORY_OUTPUT=$(python3 server/scripts/deploy_agentcore_memory.py --uid "${UNIQUE_ID}")
+MEMORY_OUTPUT=$(cd server && python3 scripts/deploy_agentcore_memory.py --uid "${UNIQUE_ID}")
 echo "${MEMORY_OUTPUT}"
 MEMORY_ID=$(echo "${MEMORY_OUTPUT}" | grep "^MEMORY_ID=" | cut -d= -f2)
 if [ -n "${MEMORY_ID}" ]; then
@@ -77,10 +77,10 @@ else
   RUNTIME_PARAM=""
 fi
 
-sam build --template server/template.yaml --no-cached 2>&1 | grep -E "Building|Succeeded|Failed|Error"
+sam build --template server/template.yaml --build-dir server/.aws-sam/build --no-cached 2>&1 | grep -E "Building|Succeeded|Failed|Error"
 
 sam deploy \
-  --template-file .aws-sam/build/template.yaml \
+  --template-file server/.aws-sam/build/template.yaml \
   --stack-name "${STACK_NAME}" \
   --region "${REGION}" \
   --capabilities CAPABILITY_NAMED_IAM \

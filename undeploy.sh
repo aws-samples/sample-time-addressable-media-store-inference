@@ -59,7 +59,7 @@ fi
 # ── Step 3: Delete AgentCore Memory ──────────────────────────────────────
 echo ""
 echo "==> [3/4] Deleting AgentCore Memory..."
-python3 server/scripts/deploy_agentcore_memory.py --uid "${UNIQUE_ID}" --delete 2>&1 || echo "    (skipped)"
+(cd server && python3 scripts/deploy_agentcore_memory.py --uid "${UNIQUE_ID}" --delete) 2>&1 || echo "    (skipped)"
 
 # ── Step 4: Delete Amplify client app ────────────────────────────────────
 echo ""
