@@ -110,18 +110,6 @@ This tells TAMS to notify the inference server whenever new flows are created or
 3. Navigate to **ML Inference** — registered flows appear automatically
 4. Select a flow to view segment analysis, key moments, chapters, and chat with the AI agent
 
-## Deploy
-
-```bash
-bash deploy.sh
-```
-
-## Undeploy
-
-```bash
-bash undeploy.sh
-```
-
 ## Server
 
 The inference server is a serverless AWS application that processes TAMS media segments in real time. See [`server/README.md`](server/README.md) for details.
@@ -143,6 +131,8 @@ The inference server is a serverless AWS application that processes TAMS media s
 ## Client
 
 React web application deployed to AWS Amplify. See [`client/README.md`](client/README.md) for details.
+
+![TAMS Inference Client](server/misc/tams-inference.gif)
 
 Features:
 - **ML Inference Dashboard** — View registered flows, segment analysis, key moments, chapters
