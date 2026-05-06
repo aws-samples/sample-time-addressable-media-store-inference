@@ -31,12 +31,13 @@ The end-to-end flow:
 
 ```
 .
+├── deploy.sh                          # One-command deploy (server + client)
+├── undeploy.sh                        # One-command teardown (server + client)
+│
 ├── server/                            # TAMS Inference Server
 │   ├── template.yaml                  # Main SAM template (all infrastructure)
 │   ├── sagemaker-whisper-models.yaml  # SageMaker whisper endpoints
-│   ├── deploy.sh                      # One-command deploy (reads .env)
-│   ├── undeploy.sh                    # One-command teardown
-│   ├── .env.example                   # Configuration template
+│   ├── .env.example                   # Server configuration template
 │   ├── lambdas/                       # Lambda functions
 │   ├── agents/                        # Bedrock AgentCore agents (Strands)
 │   ├── sagemaker/                     # Whisper model inference
@@ -47,12 +48,12 @@ The end-to-end flow:
 ├── client/                            # TAMS Inference Client (React)
 │   ├── src/
 │   │   ├── views/MLInference/         # Segment analysis, key moments, chapters, chat
-│   │   ├── views/Webhooks/            # Webhook registration & management
+│   │   ├── views/Settings/            # Server endpoint configuration
 │   │   ├── hooks/                     # API hooks (SWR-based)
 │   │   └── components/                # Shared UI components
 │   ├── package.json
 │   ├── vite.config.js
-│   └── .env.template                  # Configuration template
+│   └── .env.template                  # Client configuration template
 │
 ├── CODE_OF_CONDUCT.md
 ├── CONTRIBUTING.md
@@ -60,45 +61,127 @@ The end-to-end flow:
 └── README.md
 ```
 
+## Prerequisites
+
+- AWS CLI configured with appropriate credentials
+- [SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html) installed
+- Python 3.13+
+- Node.js 18+
+- Amazon Bedrock access enabled for `us.amazon.nova-2-lite-v1:0` in your region
+- **[TAMS API](https://github.com/awslabs/time-addressable-media-store)** deployed — the core Time Addressable Media Store backend
+- **[TAMS Tools](https://github.com/aws-samples/time-addressable-media-store-tools)** deployed — provides the UI for managing flows, ingestion, and webhook registration
+
+## Getting Started
+
+### Step 1: Deploy TAMS API and TAMS Tools
+
+Follow the instructions in the respective repositories to deploy:
+1. [TAMS API](https://github.com/awslabs/time-addressable-media-store) — the media store backend
+2. [TAMS Tools](https://github.com/aws-samples/time-addressable-media-store-tools) — the management UI and ingestion pipelines
+
+### Step 2: Deploy TAMS Inference (Server + Client)
+
+```bash
+bash deploy.sh
+```
+
+This deploys the inference server (SAM stack, SageMaker, DynamoDB) and the client (Amplify). On completion it outputs:
+- **Server API** — the inference API base URL
+- **Client URL** — the Amplify-hosted client URL
+- **Webhook URL** — the endpoint to register with TAMS
+- **API Key** — the `x-api-key` for authenticating with the inference server
+
+### Step 3: Register the Webhook via TAMS Tools
+
+Open the **TAMS Tools** UI and navigate to **Webhooks**. Register a new webhook with:
+- **URL** — the Webhook URL from the deploy output
+- **API Key Header** — `x-api-key`
+- **API Key Value** — the API Key from the deploy output
+- **Events** — select `flows/created` and `flows/segments_added`
+
+![Webhook Registration](server/misc/webhook-registration.png)
+
+This tells TAMS to notify the inference server whenever new flows are created or segments are added.
+
+### Step 4: Start Ingesting and View Inferences
+
+1. Use TAMS Tools to ingest a live stream (HLS, MediaLive, or MediaConvert)
+2. Open the **TAMS Inference Client** URL from the deploy output
+3. Navigate to **ML Inference** — registered flows appear automatically
+4. Select a flow to view segment analysis, key moments, chapters, and chat with the AI agent
+
+## Deploy
+
+A single command deploys the entire system — server infrastructure (SAM), SageMaker endpoints, and the client (Amplify):
+
+```bash
+bash deploy.sh
+```
+
+This will:
+1. Deploy SageMaker Whisper endpoints
+2. Deploy AgentCore Memory
+3. Build and deploy the SAM stack (Lambdas, API Gateway, DynamoDB, SQS)
+4. Build the React client with the server's webhook URL and API key baked in
+5. Deploy the client to AWS Amplify
+
+On completion, the script outputs:
+- **Server API** — the inference API base URL
+- **Client URL** — the Amplify-hosted client URL
+- **API Key** — the x-api-key for authenticating with the server
+
+### Configuration
+
+Create `server/.env` before deploying:
+
+```bash
+cp server/.env.example server/.env
+# Edit server/.env with your values
+```
+
+Required settings:
+
+| Variable | Description |
+|---|---|
+| `UNIQUE_ID` | Short suffix for all resource names (e.g. `dev`, `prod`) |
+| `TAMS_API_ENDPOINT` | Your TAMS API URL |
+
+## Undeploy
+
+```bash
+bash undeploy.sh
+```
+
+Removes the SAM stack, SageMaker endpoints, AgentCore Memory, and the Amplify client app.
+
 ## Server
 
-The inference server is a serverless AWS application that processes TAMS media segments in real time. See [`server/`](server/) for full details.
+The inference server is a serverless AWS application that processes TAMS media segments in real time. See [`server/README.md`](server/README.md) for details.
 
 ### Components
 
 | Component | Description |
 |---|---|
-| **API Gateway** | HTTP API with Lambda authoriser (x-api-key). Routes: `/webhook`, `/agent/qa`, `/agent/moments`, `/agent/segments` |
-| **SQS FIFO Queue** | Ordered event processing per flow_id with DLQ |
-| **Segment Processor Lambda** | Downloads segment, extracts I-frames (ffmpeg), calls Whisper (SageMaker) + Nova (Bedrock) in parallel |
-| **Key Moments Agent Lambda** | Triggered by DynamoDB Streams on topic transitions, detects key moments using Nova |
-| **Segment Analysis Agent Lambda** | Serves GET `/agent/moments` and `/agent/segments` — pure DynamoDB reads |
-| **Channel QA Agent Lambda** | Serves POST `/agent/qa` — builds context from segments and answers questions using Nova |
-| **SageMaker Whisper Endpoint** | Real-time whisper-tiny (or medium/large) endpoint for speech-to-text |
-| **DynamoDB Tables** | `chunk-analysis` (segment results + stream), `key-moments` (detected moments) |
-
-### Deploy
-
-```bash
-cd server
-bash deploy.sh
-```
-
-### Undeploy
-
-```bash
-cd server
-bash undeploy.sh
-```
+| **API Gateway** | HTTP API with Lambda authoriser (x-api-key). Routes: `/webhook`, `/agent/*` |
+| **SQS FIFO Queue** | Ordered event processing with DLQ |
+| **Segment Processor Lambda** | Downloads segment, extracts I-frames (ffmpeg), calls Whisper + Nova in parallel |
+| **Key Moments Agent Lambda** | Triggered by DynamoDB Streams, detects key moments using Nova |
+| **Chapter Agent Lambda** | Triggered by DynamoDB Streams, generates chapter breakdowns |
+| **Segment Analysis Agent Lambda** | Serves GET `/agent/moments`, `/agent/segments`, `/agent/chapters`, `/agent/flows` |
+| **Channel QA Agent Lambda** | Serves POST `/agent/qa` — answers questions using Nova |
+| **SageMaker Whisper Endpoint** | Real-time whisper-tiny (or medium/large) for speech-to-text |
+| **DynamoDB Tables** | `chunk-analysis`, `key-moments`, `chapters`, `flows` |
 
 ## Client
 
-React web application for interacting with the TAMS inference pipeline. See [`client/`](client/) for full details.
+React web application deployed to AWS Amplify. See [`client/README.md`](client/README.md) for details.
 
 Features:
-- **Webhook Registration** — Register and manage TAMS webhook endpoints for the inference server
-- **ML Inference Dashboard** — Real-time segment analysis, key moments, chapters, and agent chat
+- **ML Inference Dashboard** — View registered flows, segment analysis, key moments, chapters
+- **Agent Chat** — Ask natural language questions about broadcast content
+- **Settings** — Configure server endpoint directly from the UI
 
+For local development:
 ```bash
 cd client
 npm install
@@ -136,11 +219,17 @@ Example cost breakdown for processing 1 hour of 720p video content (~10s segment
 ### POST /webhook
 TAMS webhook receiver. Authenticated via `x-api-key` header.
 
+### GET /agent/flows
+Returns all registered flows from the inference pipeline.
+
 ### GET /agent/segments?channel_ids=id1,id2
 Returns segment analysis results for the given channel IDs.
 
 ### GET /agent/moments?channel_ids=id1,id2
 Returns detected key moments for the given channel IDs.
+
+### GET /agent/chapters?channel_ids=id1,id2
+Returns auto-generated chapters for the given channel IDs.
 
 ### POST /agent/qa
 Ask a natural language question about a broadcast channel.
