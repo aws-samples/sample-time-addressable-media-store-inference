@@ -112,47 +112,15 @@ This tells TAMS to notify the inference server whenever new flows are created or
 
 ## Deploy
 
-A single command deploys the entire system — server infrastructure (SAM), SageMaker endpoints, and the client (Amplify):
-
 ```bash
 bash deploy.sh
 ```
-
-This will:
-1. Deploy SageMaker Whisper endpoints
-2. Deploy AgentCore Memory
-3. Build and deploy the SAM stack (Lambdas, API Gateway, DynamoDB, SQS)
-4. Build the React client with the server's webhook URL and API key baked in
-5. Deploy the client to AWS Amplify
-
-On completion, the script outputs:
-- **Server API** — the inference API base URL
-- **Client URL** — the Amplify-hosted client URL
-- **API Key** — the x-api-key for authenticating with the server
-
-### Configuration
-
-Create `server/.env` before deploying:
-
-```bash
-cp server/.env.example server/.env
-# Edit server/.env with your values
-```
-
-Required settings:
-
-| Variable | Description |
-|---|---|
-| `UNIQUE_ID` | Short suffix for all resource names (e.g. `dev`, `prod`) |
-| `TAMS_API_ENDPOINT` | Your TAMS API URL |
 
 ## Undeploy
 
 ```bash
 bash undeploy.sh
 ```
-
-Removes the SAM stack, SageMaker endpoints, AgentCore Memory, and the Amplify client app.
 
 ## Server
 
