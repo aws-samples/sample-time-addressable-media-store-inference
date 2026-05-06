@@ -1,0 +1,5 @@
+[class*="awsui_top-navigation"] [class*="awsui_title"] {
+  white-space: nowrap !important;
+  overflow: visible !important;
+  text-overflow: unset !important;
+}

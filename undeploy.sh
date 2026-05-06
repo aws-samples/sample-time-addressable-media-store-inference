@@ -13,9 +13,9 @@
 set -euo pipefail
 
 # Load .env if it exists
-if [ -f .env ]; then
+if [ -f server/.env ]; then
   set -a
-  source .env
+  source server/.env
   set +a
 fi
 
@@ -33,7 +33,7 @@ echo "================================================"
 echo ""
 
 # ── Step 1: Delete main stack ────────────────────────────────────────────
-echo "==> [1/3] Deleting main stack: ${MAIN_STACK}"
+echo "==> [1/4] Deleting main stack: ${MAIN_STACK}"
 if aws cloudformation describe-stacks --stack-name "${MAIN_STACK}" --region "${REGION}" >/dev/null 2>&1; then
   aws cloudformation delete-stack --stack-name "${MAIN_STACK}" --region "${REGION}"
   echo "    Waiting for deletion..."
@@ -45,7 +45,7 @@ fi
 
 # ── Step 2: Delete SageMaker whisper stack ───────────────────────────────
 echo ""
-echo "==> [2/3] Deleting whisper stack: ${WHISPER_STACK}"
+echo "==> [2/4] Deleting whisper stack: ${WHISPER_STACK}"
 if aws cloudformation describe-stacks --stack-name "${WHISPER_STACK}" --region "${REGION}" >/dev/null 2>&1; then
   aws cloudformation delete-stack --stack-name "${WHISPER_STACK}" --region "${REGION}"
   echo "    Waiting for deletion..."
@@ -56,9 +56,24 @@ else
 fi
 
 # ── Verify clean ─────────────────────────────────────────────────────────
+# ── Step 3: Delete AgentCore Memory ──────────────────────────────────────
 echo ""
-echo "==> [3/3] Deleting AgentCore Memory..."
-python3 scripts/deploy_agentcore_memory.py --uid "${UNIQUE_ID}" --delete 2>&1 || echo "    (skipped)"
+echo "==> [3/4] Deleting AgentCore Memory..."
+python3 server/scripts/deploy_agentcore_memory.py --uid "${UNIQUE_ID}" --delete 2>&1 || echo "    (skipped)"
+
+# ── Step 4: Delete Amplify client app ────────────────────────────────────
+echo ""
+echo "==> [4/4] Deleting Amplify client app..."
+AMPLIFY_APP_NAME="tams-inference-client-${UNIQUE_ID}"
+AMPLIFY_APP_ID=$(aws amplify list-apps --region "${REGION}" \
+  --query "apps[?name=='${AMPLIFY_APP_NAME}'].appId" --output text 2>/dev/null || echo "")
+
+if [ -n "${AMPLIFY_APP_ID}" ]; then
+  aws amplify delete-app --app-id "${AMPLIFY_APP_ID}" --region "${REGION}"
+  echo "    Deleted Amplify app: ${AMPLIFY_APP_NAME} (${AMPLIFY_APP_ID})"
+else
+  echo "    Amplify app not found, skipping."
+fi
 
 echo ""
 echo "==> Verification:"
@@ -76,6 +91,11 @@ echo -n "    DynamoDB   : "
 aws dynamodb list-tables \
   --query 'TableNames[?contains(@, `tams-inference`)]' \
   --output json --region "${REGION}" 2>/dev/null || echo "[]"
+
+echo -n "    Amplify    : "
+aws amplify list-apps --region "${REGION}" \
+  --query "apps[?contains(name, 'tams-inference')].name" \
+  --output json 2>/dev/null || echo "[]"
 
 echo ""
 echo "================================================"

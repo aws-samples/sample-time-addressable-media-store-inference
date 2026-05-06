@@ -368,6 +368,7 @@ Resources:
           DYNAMODB_TABLE: !Ref LiveChunkAnalysisTable
           MOMENTS_TABLE: !Ref LiveKeyMomentsTable
           CHAPTERS_TABLE: !Ref LiveChaptersTable
+          FLOWS_TABLE: !Ref LiveFlowsTable
           LOOKBACK_HOURS: !Ref LookbackHours
       Policies:
         - DynamoDBReadPolicy:
@@ -376,6 +377,8 @@ Resources:
             TableName: !Ref LiveKeyMomentsTable
         - DynamoDBReadPolicy:
             TableName: !Ref LiveChaptersTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref LiveFlowsTable
       Events:
         AgentMoments:
           Type: HttpApi
@@ -394,6 +397,12 @@ Resources:
           Properties:
             ApiId: !Ref TamsInferenceApi
             Path: /agent/chapters
+            Method: GET
+        AgentFlows:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TamsInferenceApi
+            Path: /agent/flows
             Method: GET
 
   # ── Lambda: channel-qa-agent (POST /agent/qa) ────────────────────────────
@@ -672,7 +681,7 @@ Resources:
       PayloadFormatVersion: "1.0"
       TimeoutInMillis: 30000
       RequestParameters:
-        MessageGroupId: $request.body.event.flow_id
+        MessageGroupId: $request.body.event_type
         QueueUrl: !Ref WebhookQueue
         MessageBody: $request.body
 
@@ -727,6 +736,9 @@ Outputs:
 
   AgentChaptersUrl:
     Value: !Sub https://${TamsInferenceApi}.execute-api.${AWS::Region}.amazonaws.com/prod/agent/chapters
+
+  AgentFlowsUrl:
+    Value: !Sub https://${TamsInferenceApi}.execute-api.${AWS::Region}.amazonaws.com/prod/agent/flows
 
   WebhookQueueUrl:
     Value: !Ref WebhookQueue

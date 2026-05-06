@@ -21,6 +21,7 @@ dynamodb = boto3.resource("dynamodb", region_name=os.environ.get("AWS_REGION", "
 CHUNK_TABLE   = os.environ.get("DYNAMODB_TABLE", "tams-inference-chunk-analysis-dev")
 MOMENTS_TABLE = os.environ.get("MOMENTS_TABLE", "tams-inference-key-moments-dev")
 CHAPTERS_TABLE = os.environ.get("CHAPTERS_TABLE", "tams-inference-chapters-dev")
+FLOWS_TABLE   = os.environ.get("FLOWS_TABLE", "tams-inference-flows-dev")
 LOOKBACK_HOURS = int(os.environ.get("LOOKBACK_HOURS", "24"))
 
 
@@ -177,8 +178,42 @@ def handle_chapters(channel_ids):
             "body": json.dumps({"chapters": chapters_out, "total": len(chapters_out)}, cls=DecimalEncoder)}
 
 
+def handle_flows():
+    """Return all registered flow IDs from the flows table."""
+    table = dynamodb.Table(FLOWS_TABLE)
+    all_flows = []
+    kwargs = {}
+    while True:
+        resp = table.scan(**kwargs)
+        all_flows.extend(resp.get("Items", []))
+        if "LastEvaluatedKey" not in resp:
+            break
+        kwargs["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+
+    flows_out = []
+    for f in all_flows:
+        flows_out.append({
+            "flow_id":          f.get("flow_id", ""),
+            "source_id":        f.get("source_id", ""),
+            "label":            f.get("label", ""),
+            "description":      f.get("description", ""),
+            "format":           f.get("format", ""),
+            "flow_collection":  list(f.get("flow_collection", [])),
+            "created":          f.get("created", ""),
+            "created_at":       f.get("created_at", ""),
+        })
+    flows_out.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+    return {"statusCode": 200, "headers": HEADERS,
+            "body": json.dumps({"flows": flows_out, "total": len(flows_out)}, cls=DecimalEncoder)}
+
+
 def lambda_handler(event, context):
     path = event.get("rawPath") or event.get("path") or ""
+
+    # /agent/flows doesn't require channel_ids
+    if path.endswith("/flows"):
+        return handle_flows()
+
     channel_ids = get_channel_ids(event)
 
     if not channel_ids:

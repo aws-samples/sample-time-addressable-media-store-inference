@@ -476,18 +476,22 @@ FLOWS_TABLE = os.environ.get("FLOWS_TABLE", "tams-inference-flows-dev")
 
 
 def process_flow_created(flow_event):
-    """Store flow metadata in DynamoDB if label contains 'tams-inference'."""
+    """Store flow metadata in DynamoDB only if it has a flow_collection."""
     flow = flow_event.get("flow", {})
     flow_id = flow.get("id", "")
     source_id = flow.get("source_id", "")
     label = flow.get("label", "")
+    description = flow.get("description", "")
+    format_ = flow.get("format", "")
+    flow_collection = flow.get("flow_collection", [])
+    created = flow.get("created", "")
 
     if not flow_id:
         print("flows/created: no flow_id, skipping")
         return
 
-    if "tams-inference" not in label.lower():
-        print(f"flows/created: label '{label}' does not contain 'tams-inference', skipping")
+    if not flow_collection:
+        print(f"flows/created: flow_id={flow_id} has no flow_collection, skipping")
         return
 
     table = dynamodb.Table(FLOWS_TABLE)
@@ -495,18 +499,31 @@ def process_flow_created(flow_event):
         "flow_id": flow_id,
         "source_id": source_id,
         "label": label,
+        "description": description,
+        "format": format_,
+        "flow_collection": flow_collection,
+        "created": created,
         "created_at": str(int(time.time())),
     }
     table.put_item(Item=item)
-    print(f"flows/created: stored flow_id={flow_id} source_id={source_id} label={label}")
+    print(f"flows/created: stored flow_id={flow_id} label={label} format={format_} collection={len(flow_collection)} items")
 
 
 def is_registered_flow(flow_id):
-    """Check if a flow_id exists in the flows table."""
+    """Check if a flow_id exists in the flows table (as a parent or in any flow_collection)."""
     table = dynamodb.Table(FLOWS_TABLE)
     try:
+        # Check if it's a direct parent flow
         resp = table.get_item(Key={"flow_id": flow_id}, ProjectionExpression="flow_id")
-        return "Item" in resp
+        if "Item" in resp:
+            return True
+        # Check if it's in any flow's flow_collection
+        scan_resp = table.scan(ProjectionExpression="flow_id, flow_collection")
+        for item in scan_resp.get("Items", []):
+            for sub in item.get("flow_collection", []):
+                if sub.get("id") == flow_id:
+                    return True
+        return False
     except Exception:
         return False
 

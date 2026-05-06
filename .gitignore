@@ -51,3 +51,8 @@ scripts/test_invoke.py
 .env
 .env.*
 !.env.example
+!.env.template
+
+# Client
+node_modules/
+dist/
